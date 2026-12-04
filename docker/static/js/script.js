@@ -24,9 +24,7 @@ const sessionState = {
     historyDocId: null,
     currentPreviewAudio: null,
     countdown: null,
-    latestEvent : null,
-    titleBarTimer: null,
-    titleBarCancel: null
+    latestEvent : null
 };
 
 document.addEventListener("DOMContentLoaded", () => {
@@ -39,6 +37,7 @@ document.addEventListener("DOMContentLoaded", () => {
     const launchImg = document.getElementById("launch-image");
     const startButton = document.getElementById("start-button");
     const bannerImg = document.getElementById("pr-banner");
+    const titleBar = document.getElementById("video-title");
     const reservationDisplay = document.getElementById("reservation-display");
     const sideControlsToggle = document.getElementById("side-controls-toggle");
     const sideControlsButtons = document.getElementById("side-controls-buttons");
@@ -88,60 +87,61 @@ document.addEventListener("DOMContentLoaded", () => {
         document.body.style.backgroundImage = `url(${image})`;
     }
     
-    function updateTitleBarContent(messages) {
-        const titleBar = document.getElementById("video-title");
+    let titleBarMessages = [];
+    let titleBarIndex = 0;
+    let titleBarTimer = null;
+    let reservationTitleActive = false;
 
+    function renderTitleBarMessage() {
+        titleBar.innerHTML = titleBarMessages[titleBarIndex];
+        const randomColour = getRandomColour();
+        titleBar.style.color = `color-mix(in srgb, white 40%, var(${randomColour}) 60%)`;
+        titleBar.style.textShadow = `0 0 0.25rem var(${randomColour})`;
+        titleBar.classList.remove("fade-out");
+        titleBar.classList.add("slide-from-top");
+
+        if (titleBarMessages.length > 1) {
+            titleBarTimer = setTimeout(() => {
+                titleBarIndex = (titleBarIndex + 1) % titleBarMessages.length;
+                fadeTitleBarMessage();
+            }, 18000);
+        }
+    }
+
+    function fadeTitleBarMessage() {
+        clearTimeout(titleBarTimer);
+        titleBar.classList.remove("slide-from-top");
+        titleBar.classList.add("fade-out");
+        titleBarTimer = setTimeout(renderTitleBarMessage, 500);
+    }
+
+    function updateTitleBarContent(messages) {
         if (!Array.isArray(messages) || messages.length === 0) return;
 
-        if (sessionState.titleBarTimer !== null) {
-            clearTimeout(sessionState.titleBarTimer);
+        const discordMessages = discordNotification
+            .map(notification => notification.content)
+            .filter(Boolean)
+            .slice(0, 2);
+        titleBarMessages = [...messages, ...discordMessages];
+        titleBarIndex = 0;
+
+        if (!reservationTitleActive) fadeTitleBarMessage();
+    }
+
+    function setReservationTitle(message) {
+        if (message === null) {
+            if (!reservationTitleActive) return;
+            reservationTitleActive = false;
+            titleBar.classList.remove("reservation-title");
+            renderTitleBarMessage();
+            return;
         }
 
-        if (discordNotification.length > 0) {
-            const discordMessages = discordNotification
-                .map(notifications => notifications.content)
-                .filter(Boolean)
-                .slice(0, 2);
-            messages.push(...discordMessages);
-        }
-
-        let index = 0;
-        let active = true;  // タイマーの生存状態フラグ
-
-        function showNextMessage() {
-            if (!active) return;
-
-            titleBar.classList.remove("slide-from-top");
-            titleBar.classList.add("fade-out");
-
-            setTimeout(() => {
-                if (!active) return;
-
-                titleBar.innerHTML = messages[index];
-                let randomColour = getRandomColour();
-                titleBar.style.color = `color-mix(in srgb, white 40%, var(${randomColour}) 60%)`;
-                titleBar.style.textShadow = `0 0 0.25rem var(${randomColour})`;
-                titleBar.classList.remove("fade-out");
-                titleBar.classList.add("slide-from-top");
-
-                index = (index + 1) % messages.length;
-                if (messages.length > 1) {
-                    sessionState.titleBarTimer = setTimeout(showNextMessage, 18000);
-                }
-            }, 500);
-        }
-
-        // 前のタイマーを完全に無効化
-        if (typeof sessionState.titleBarCancel === "function") {
-            sessionState.titleBarCancel();
-        }
-
-        sessionState.titleBarCancel = () => {
-            active = false;
-            clearTimeout(sessionState.titleBarTimer);
-        };
-
-        showNextMessage();
+        clearTimeout(titleBarTimer);
+        reservationTitleActive = true;
+        titleBar.classList.remove("fade-out", "slide-from-top");
+        titleBar.classList.add("reservation-title");
+        titleBar.textContent = message;
     }
 
     /* 変数初期化 */
@@ -152,7 +152,6 @@ document.addEventListener("DOMContentLoaded", () => {
         sessionState.duration = "";
         sessionState.pitch = 0;
         sessionState.historyDocId = null;
-        sessionState.titleBarTimer = null;
     }
 
     function getVersionInfo() {
@@ -261,19 +260,20 @@ document.addEventListener("DOMContentLoaded", () => {
     let playbackStartRequest = null;
 
     function renderReservationView() {
-        reservationDisplay.hidden = !reservationView;
+        const playing = video.style.display === "block";
+        reservationDisplay.hidden = !reservationView || playing;
         reservationDisplay.replaceChildren();
+
+        if (reservationView && playing) {
+            const numbers = reservationView.songs?.map(song => song.songNumber).join("/");
+            setReservationTitle(reservationView.message ?? `[예약목록] ${numbers || "예약곡이 없습니다"}`);
+            return;
+        }
+
+        setReservationTitle(null);
         if (!reservationView) return;
 
         const { songs, message } = reservationView;
-        const playing = video.style.display === "block";
-        const numbers = songs?.map(song => song.songNumber).join("/");
-        reservationDisplay.className = playing ? "reservation-top" : "reservation-panel";
-
-        if (playing) {
-            reservationDisplay.textContent = message ?? `[예약목록] ${numbers || "예약곡이 없습니다"}`;
-            return;
-        }
 
         if (songs) {
             const heading = document.createElement("h2");
@@ -758,9 +758,10 @@ document.addEventListener("DOMContentLoaded", () => {
         inputBox.style.color = "transparent";
         video.src = filename;
         video.style.display = "block";
-        renderReservationView();
-        const nowPlayingTitle = highlightGreatLeaders(addSpacesIfShort(sessionState.songInfo.songName));
+        const playingSong = sessionState.songInfo;
+        const nowPlayingTitle = highlightGreatLeaders(addSpacesIfShort(playingSong.songName));
         updateTitleBarContent([nowPlayingTitle, defaultTitleBarMessage]);
+        renderReservationView();
 
         fetchNextReservedSong().then(next => {
             const nextDisplaySong = getNextDisplayReservedSong(next.reserved_songs, sessionState.inputNumber);
@@ -769,7 +770,7 @@ document.addEventListener("DOMContentLoaded", () => {
             }
 
             fetchSongNameByNumber(nextDisplaySong.songNumber).then(nextSongName => {
-                if (!nextSongName) {
+                if (!nextSongName || sessionState.songInfo !== playingSong || video.style.display !== "block") {
                     return;
                 }
                 const nextSongTitle = `다음곡: ${highlightGreatLeaders(nextSongName)}`;
@@ -784,12 +785,12 @@ document.addEventListener("DOMContentLoaded", () => {
                 const startRequest = playbackStartRequest;
                 playbackStartRequest = null;
                 video.style.display = "none";
+                updateTitleBarContent(sessionState.latestEvent? [defaultEventName, sessionState.latestEvent]: [defaultTitleBarMessage]);
                 if (reservationView?.adding || ["number", "add"].includes(reservationView?.mode)) {
                     showReservationView(null);
                 } else {
                     renderReservationView();
                 }
-                updateTitleBarContent(sessionState.latestEvent? [defaultEventName, sessionState.latestEvent]: [defaultTitleBarMessage]);
                 inputBox.style.color = "white";
                 setBackground("static/background/input_blank.png");
                 inputBox.innerHTML = "예약정보수신중...";
@@ -837,7 +838,6 @@ document.addEventListener("DOMContentLoaded", () => {
         if (handleReservationKey(event)) return;
 
         if (event.key === "Backspace") {
-            showReservationView(null);
             playbackStartRequest = null;
             if (sessionState.countdown !== null) {
                 clearInterval(sessionState.countdown);
@@ -859,6 +859,7 @@ document.addEventListener("DOMContentLoaded", () => {
             video.currentTime = 0;
             video.style.display = "none";
             resetToSelection();
+            showReservationView(null);
         }
 
         if (event.key >= "0" && event.key <= "9" && sessionState.inputNumber.length < 4) {

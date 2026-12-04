@@ -216,19 +216,6 @@ body {
   color: white;
   font-family: "WKFixd", monospace;
   overflow-wrap: anywhere;
-}
-
-#reservation-display.reservation-top {
-  inset: 1.5vh max(7.5rem, 10vw) auto;
-  font-size: clamp(1rem, 5vmin, 3rem);
-  text-shadow: 0 1px 4px black, 0 0 0.25rem var(--ll-eli);
-}
-
-#reservation-display.reservation-top:not([hidden]) + #video-title {
-  visibility: hidden;
-}
-
-#reservation-display.reservation-panel {
   top: 50%;
   left: 50%;
   width: min(72vw, 50rem);
@@ -259,13 +246,6 @@ body {
   margin: 0.5em 0 0;
 }
 
-@media (max-width: 480px) {
-  #reservation-display.reservation-top {
-    inset-inline: 0.5rem;
-    top: max(1.5vh, 2.5rem);
-  }
-}
-
 #video-title {
   position: fixed;
   display: block;
@@ -278,6 +258,20 @@ body {
   text-shadow: 0 0 0.25rem var(--ll-eli);
   font-family: "PICKDText";
   white-space: pre-wrap;
+}
+
+#video-title.reservation-title {
+  inset-inline: max(7.5rem, 10vw);
+  width: auto;
+  font-size: clamp(1rem, 5vmin, 7vh);
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 480px) {
+  #video-title.reservation-title {
+    inset-inline: 0.5rem;
+    top: max(1.5vh, 2.5rem);
+  }
 }
 
 @keyframes scroll-left {
