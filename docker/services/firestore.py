@@ -1,6 +1,9 @@
 import datetime
+from itertools import islice
+
 import firebase_admin
 from firebase_admin import credentials, firestore
+from google.api_core.exceptions import FailedPrecondition
 from services.sqlite import get_song_titles
 
 if not firebase_admin._apps:
@@ -10,6 +13,10 @@ if not firebase_admin._apps:
         firebase_admin.initialize_app()
 
 db = firestore.client()
+
+INACTIVE_RESERVATION_STATUSES = {
+    "canceled", "cancelled", "finished", "in-progress", "playing", "done",
+}
 
 
 def _timestamp_seconds(value):
@@ -51,14 +58,6 @@ def read_current_event():
 
 def read_next_reserved_songs():
     reservations_ref = db.collection("reservations")
-    skip_statuses = {
-        "canceled",
-        "cancelled",
-        "finished",
-        "in-progress",
-        "playing",
-        "done",
-    }
 
     try:
         docs = list(
@@ -70,10 +69,13 @@ def read_next_reserved_songs():
         except Exception:
             docs = []
 
-    reserved_songs = []
+    return {"reserved_songs": list(_queued_reservations(docs))}
+
+
+def _queued_reservations(docs):
     for doc in docs:
         data = doc.to_dict() or {}
-        if _normalized_status(data.get("status")) in skip_statuses:
+        if _normalized_status(data.get("status")) in INACTIVE_RESERVATION_STATUSES:
             continue
 
         song = {"id": doc.id}
@@ -92,9 +94,72 @@ def read_next_reserved_songs():
         if created_at is not None:
             song["created_at"] = created_at
 
-        reserved_songs.append(song)
+        yield song
 
-    return {"reserved_songs": reserved_songs}
+
+def list_reservations():
+    reservations = db.collection("reservations")
+    try:
+        docs = reservations.order_by("order").order_by("created_at").stream()
+        songs = list(islice(_queued_reservations(docs), 5))
+    except FailedPrecondition:
+        # Preserve the order when the compound Firestore index is unavailable.
+        docs = reservations.order_by("created_at").stream()
+        songs = sorted(
+            _queued_reservations(docs),
+            key=lambda song: song.get("order", float("inf")),
+        )[:5]
+
+    titles = get_song_titles([str(song["songNumber"]) for song in songs if "songNumber" in song])
+    return [
+        {
+            "id": song["id"],
+            "songNumber": str(song.get("songNumber", "")),
+            "songName": titles.get(str(song.get("songNumber", ""))) or "(정보없음)",
+        }
+        for song in songs
+    ]
+
+
+def add_reservation(song_number):
+    reservations = db.collection("reservations")
+    reservation = reservations.document()
+
+    @firestore.transactional
+    def append(transaction):
+        last = next(transaction.get(
+            reservations.order_by("order", direction=firestore.Query.DESCENDING).limit(1)
+        ), None)
+        previous_order = last.get("order") if last else 0
+        try:
+            order = int(previous_order) + 10
+        except (TypeError, ValueError, OverflowError):
+            order = 10
+        transaction.create(reservation, {
+            "songNumber": song_number,
+            "created_at": firestore.SERVER_TIMESTAMP,
+            "order": order,
+            "status": "queued",
+        })
+
+    append(db.transaction())
+    return reservation.id
+
+
+def delete_reservation(reservation_id):
+    reservation = db.collection("reservations").document(reservation_id)
+
+    @firestore.transactional
+    def remove(transaction):
+        snapshot = reservation.get(transaction=transaction)
+        if not snapshot.exists:
+            return False
+        if _normalized_status(snapshot.to_dict().get("status")) in INACTIVE_RESERVATION_STATUSES:
+            return False
+        transaction.delete(reservation)
+        return True
+
+    return remove(db.transaction())
 
 
 def read_history():

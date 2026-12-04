@@ -39,6 +39,7 @@ document.addEventListener("DOMContentLoaded", () => {
     const launchImg = document.getElementById("launch-image");
     const startButton = document.getElementById("start-button");
     const bannerImg = document.getElementById("pr-banner");
+    const reservationDisplay = document.getElementById("reservation-display");
     const sideControlsToggle = document.getElementById("side-controls-toggle");
     const sideControlsButtons = document.getElementById("side-controls-buttons");
 
@@ -60,7 +61,11 @@ document.addEventListener("DOMContentLoaded", () => {
     });
 
     function reloadBanner() {
-        bannerImg.src = `/banner?r=${Date.now()}`;
+        if (bannerImg) bannerImg.src = `/banner?r=${Date.now()}`;
+    }
+
+    function showBanner(visible) {
+        if (bannerImg) bannerImg.style.display = visible ? "block" : "none";
     }
 
     reloadBanner();
@@ -250,8 +255,184 @@ document.addEventListener("DOMContentLoaded", () => {
         return sortedSongs[0];
     }
 
+    let reservationView = null;
+    let reservationTimer = null;
+    let reservationWrite = null;
+    let playbackStartRequest = null;
+
+    function renderReservationView() {
+        reservationDisplay.hidden = !reservationView;
+        reservationDisplay.replaceChildren();
+        if (!reservationView) return;
+
+        const { songs, message } = reservationView;
+        const playing = video.style.display === "block";
+        const numbers = songs?.map(song => song.songNumber).join("/");
+        reservationDisplay.className = playing ? "reservation-top" : "reservation-panel";
+
+        if (playing) {
+            reservationDisplay.textContent = message ?? `[예약목록] ${numbers || "예약곡이 없습니다"}`;
+            return;
+        }
+
+        if (songs) {
+            const heading = document.createElement("h2");
+            heading.textContent = "《예약목록》";
+            reservationDisplay.append(heading);
+            if (songs.length) {
+                const list = document.createElement("ol");
+                for (const song of songs) {
+                    const row = document.createElement("li");
+                    row.textContent = `${song.songNumber} ${song.songName}`;
+                    list.append(row);
+                }
+                reservationDisplay.append(list);
+            } else if (!message) {
+                reservationDisplay.append("예약곡이 없습니다");
+            }
+        }
+
+        if (message) {
+            const prompt = document.createElement("p");
+            prompt.textContent = message;
+            reservationDisplay.append(prompt);
+        }
+    }
+
+    function showReservationView(view, timed = Boolean(view?.songs)) {
+        clearTimeout(reservationTimer);
+        reservationView = view;
+        renderReservationView();
+        if (timed) {
+            reservationTimer = setTimeout(() => showReservationView(null), 10000);
+        }
+    }
+
+    function showReservationError(error) {
+        console.error("予約操作に失敗:", error);
+        showReservationView({ mode: "error", message: "예약처리에 실패했습니다" }, true);
+    }
+
+    async function showReservationList() {
+        const loading = { mode: "loading", message: "예약정보수신중..." };
+        showReservationView(loading);
+        try {
+            await playbackStartRequest;
+            const response = await fetch("/reservations", { cache: "no-store" });
+            if (!response.ok) throw new Error(`HTTP ${response.status}`);
+            const { reservations } = await response.json();
+            if (reservationView === loading) showReservationView({ mode: "list", songs: reservations });
+        } catch (error) {
+            if (reservationView === loading) showReservationError(error);
+        }
+    }
+
+    async function enterReservationNumber(number) {
+        const message = number ? `[예약] 곡번호? ${number}` : "[예약] 곡번호?";
+        if (number.length < 4) {
+            showReservationView({ mode: "number", number, message });
+            return;
+        }
+
+        const loading = { mode: "loading", adding: true, message };
+        showReservationView(loading);
+        try {
+            const response = await fetch(`/song_info/${number}`);
+            if (!response.ok) throw new Error(`HTTP ${response.status}`);
+            const song = await response.json();
+            if (reservationView !== loading) return;
+
+            if (song?.songName) {
+                showReservationView({
+                    mode: "add",
+                    number,
+                    message: `[예약] ${number}:${song.songName}. [Y/N]`
+                });
+            } else {
+                showReservationView({
+                    mode: "number",
+                    number: "",
+                    message: "[예약] 곡번호? (곡을 찾을 수 없습니다)"
+                });
+            }
+        } catch (error) {
+            if (reservationView === loading) showReservationError(error);
+        }
+    }
+
+    async function commitReservation(view) {
+        const saving = { ...view, mode: "saving", message: "예약처리중..." };
+        showReservationView(saving, false);
+        const adding = view.mode === "add";
+        const write = (async () => {
+            await playbackStartRequest;
+            if (adding) {
+                return fetch("/reservations", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ songNumber: view.number })
+                });
+            }
+            return fetch(`/reservations/${encodeURIComponent(view.target.id)}`, { method: "DELETE" });
+        })();
+        reservationWrite = write;
+
+        try {
+            const response = await write;
+            if (!response.ok && (adding || response.status !== 404)) {
+                throw new Error(`HTTP ${response.status}`);
+            }
+            if (reservationView !== saving) return;
+            if (adding) showReservationView(null);
+            else showReservationList();
+        } catch (error) {
+            if (reservationView === saving) showReservationError(error);
+        } finally {
+            reservationWrite = null;
+        }
+    }
+
+    function handleReservationKey(event) {
+        const key = event.key.toLowerCase();
+        const view = reservationView;
+        if (key === "backspace" || event.ctrlKey || event.metaKey || event.altKey) return false;
+        if (!view && key !== "l" && !(key === "r" && playbackStartRequest)) return false;
+        if (!/^[0-9rdlyn+-]$/.test(key) && key !== "escape" && key !== "enter") return false;
+
+        event.preventDefault();
+        if (event.repeat || reservationWrite) return true;
+
+        if (key === "escape") {
+            showReservationView(null);
+        } else if (key === "l") {
+            showReservationList();
+        } else if (key === "r" && playbackStartRequest) {
+            enterReservationNumber("");
+        } else if (view?.mode === "number" && /^[0-9]$/.test(key)) {
+            enterReservationNumber(view.number + key);
+        } else if (view?.mode === "list" && key === "d" && view.songs.length) {
+            showReservationView({ ...view, mode: "position", message: "[예약취소] 순번?" });
+        } else if (view?.mode === "position" && /^[1-5]$/.test(key)) {
+            const target = view.songs[Number(key) - 1];
+            if (target) {
+                showReservationView({
+                    ...view,
+                    mode: "delete",
+                    target,
+                    message: `[예약취소] ${target.songNumber}:${target.songName}. [Y/N]`
+                });
+            }
+        } else if (view?.mode === "add" || view?.mode === "delete") {
+            if (key === "y") commitReservation(view);
+            if (key === "n") {
+                showReservationView(view.songs ? { mode: "list", songs: view.songs } : null);
+            }
+        }
+        return true;
+    }
+
     function sendPlaybackEvent(eventType) {
-        fetch(`/control/${eventType}`, {
+        return fetch(`/control/${eventType}`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
@@ -309,7 +490,7 @@ document.addEventListener("DOMContentLoaded", () => {
     function resetToStartup() {
         inputBox.style.color = "white";
         scrollBg.style.display = "none";
-        bannerImg.style.display = "none";
+        showBanner(false);
         initVariables();
         getVersionInfo().then(() => {
             inputBox.innerHTML = `<p>${versionInfo.name}</p><p>Version ${versionInfo.version}</p><span class='lyrics'>${versionInfo.owner}</span>`;
@@ -321,7 +502,7 @@ document.addEventListener("DOMContentLoaded", () => {
                 const selectSongMsg = document.getElementById("select-song");
                 selectSongMsg.style.color = `color-mix(in srgb, white 30%, var(${getRandomColour()}) 70%)`;
                 reloadBanner();
-                bannerImg.style.display = "block";
+                showBanner(true);
             }, 5000);
         });
     }
@@ -338,7 +519,7 @@ document.addEventListener("DOMContentLoaded", () => {
         updateTitleBarContent(sessionState.latestEvent? [defaultEventName, sessionState.latestEvent]: [defaultTitleBarMessage]);
         setBackground("static/background/input_blank.png");
         reloadBanner();
-        bannerImg.style.display = "block";
+        showBanner(true);
     }
 
     async function afterTimer() {
@@ -457,7 +638,7 @@ document.addEventListener("DOMContentLoaded", () => {
         const totalSeconds = minutes * 60;
         let remainingSeconds = totalSeconds;
 
-        bannerImg.style.display = "none";
+        showBanner(false);
 
         inputBox.innerHTML = `<p class='song-name'>휴식시간</p><p class='large'>${minutes}분</p>`;
 
@@ -510,7 +691,7 @@ document.addEventListener("DOMContentLoaded", () => {
     function showPitchSelection() {
         setBackground("static/background/input_blank.png");
         inputBox.innerHTML = generateSongSelectedHTML();
-        bannerImg.style.display = "none";
+        showBanner(false);
     }
 
     function stopPreview() {
@@ -570,13 +751,14 @@ document.addEventListener("DOMContentLoaded", () => {
             stopPreview();
         };
 
-        bannerImg.style.display = "none";
+        showBanner(false);
 
         document.body.style.backgroundImage = "none";
         inputBox.innerHTML = "";
         inputBox.style.color = "transparent";
         video.src = filename;
         video.style.display = "block";
+        renderReservationView();
         const nowPlayingTitle = highlightGreatLeaders(addSpacesIfShort(sessionState.songInfo.songName));
         updateTitleBarContent([nowPlayingTitle, defaultTitleBarMessage]);
 
@@ -596,10 +778,17 @@ document.addEventListener("DOMContentLoaded", () => {
         });
 
         video.play().then(() => {
-            sendPlaybackEvent("playStarted"); // Discordのためだけ
+            playbackStartRequest = sendPlaybackEvent("playStarted");
             updateHistory("playStarted");
             video.onended = async () => {
+                const startRequest = playbackStartRequest;
+                playbackStartRequest = null;
                 video.style.display = "none";
+                if (reservationView?.adding || ["number", "add"].includes(reservationView?.mode)) {
+                    showReservationView(null);
+                } else {
+                    renderReservationView();
+                }
                 updateTitleBarContent(sessionState.latestEvent? [defaultEventName, sessionState.latestEvent]: [defaultTitleBarMessage]);
                 inputBox.style.color = "white";
                 setBackground("static/background/input_blank.png");
@@ -607,6 +796,7 @@ document.addEventListener("DOMContentLoaded", () => {
                 updateHistory("playFinished");
                 initVariables();
     
+                await Promise.allSettled([startRequest, reservationWrite]);
                 const next = await fetchNextReservedSong();
                 const firstReservedSong = getFirstReservedSong(next.reserved_songs);
                 if (firstReservedSong && firstReservedSong.songNumber) {
@@ -636,6 +826,7 @@ document.addEventListener("DOMContentLoaded", () => {
     updateClock();
 
     startButton.addEventListener("click", () => {
+        showReservationView(null);
         startButton.style.display = "none";
         launchImg.style.display = "none";
         resetToStartup();
@@ -643,8 +834,11 @@ document.addEventListener("DOMContentLoaded", () => {
 
     /* キーバインド */
     document.addEventListener("keydown", (event) => {
+        if (handleReservationKey(event)) return;
 
         if (event.key === "Backspace") {
+            showReservationView(null);
+            playbackStartRequest = null;
             if (sessionState.countdown !== null) {
                 clearInterval(sessionState.countdown);
                 sessionState.countdown = null;
@@ -671,7 +865,7 @@ document.addEventListener("DOMContentLoaded", () => {
             sessionState.inputNumber += event.key;
             inputBox.innerHTML = `<p class='large'>${"____".slice(sessionState.inputNumber.length) + sessionState.inputNumber}</p>`;
             playSoundEffect(`${event.key}.mp3`);
-            bannerImg.style.display = "none";
+            showBanner(false);
             if (sessionState.inputNumber.length === 4) {
                 checkSong();
             }

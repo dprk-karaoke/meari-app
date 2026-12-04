@@ -146,6 +146,7 @@ body {
   border: 1px solid rgba(255, 255, 255, 0.7);
   border-radius: 0.3rem;
   color: white;
+  font-family: "WKFixD";
   font-size: 1.3rem;
   font-weight: bold;
   opacity: 0.5;
@@ -160,7 +161,7 @@ body {
 
 .side-control-pitch,
 .side-control-toggle {
-  background-color: rgba(0, 0, 0, 0.65);
+  background-color: rgba(0, 0, 0, 0.5);
 }
 
 .side-control-play {
@@ -205,6 +206,63 @@ body {
   .border {
     background-color: white;
     color: black;
+  }
+}
+
+#reservation-display {
+  position: fixed;
+  z-index: 1;
+  box-sizing: border-box;
+  color: white;
+  font-family: "WKFixd", monospace;
+  overflow-wrap: anywhere;
+}
+
+#reservation-display.reservation-top {
+  inset: 1.5vh max(7.5rem, 10vw) auto;
+  font-size: clamp(1rem, 5vmin, 3rem);
+  text-shadow: 0 1px 4px black, 0 0 0.25rem var(--ll-eli);
+}
+
+#reservation-display.reservation-top:not([hidden]) + #video-title {
+  visibility: hidden;
+}
+
+#reservation-display.reservation-panel {
+  top: 50%;
+  left: 50%;
+  width: min(72vw, 50rem);
+  max-height: 90vh;
+  overflow: auto;
+  transform: translate(-50%, -50%);
+  padding: 0.8em 1em;
+  border: 1px solid var(--ll-eli);
+  border-radius: 0.3em;
+  background: #102238;
+  font-size: clamp(1rem, 4.5vmin, 2.5rem);
+}
+
+#reservation-display h2 {
+  margin: 0 0 0.5em;
+  color: var(--ll-rin);
+  font-size: 1.25em;
+}
+
+#reservation-display ol {
+  margin: 0 auto;
+  padding-inline-start: 1.8em;
+  width: fit-content;
+  text-align: left;
+}
+
+#reservation-display p {
+  margin: 0.5em 0 0;
+}
+
+@media (max-width: 480px) {
+  #reservation-display.reservation-top {
+    inset-inline: 0.5rem;
+    top: max(1.5vh, 2.5rem);
   }
 }
 
