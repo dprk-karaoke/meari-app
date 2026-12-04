@@ -263,7 +263,7 @@ body {
 #video-title.reservation-title {
   inset-inline: max(7.5rem, 10vw);
   width: auto;
-  font-size: clamp(1rem, 5vmin, 7vh);
+  font-size: 7vh;
   overflow-wrap: anywhere;
 }
 
