@@ -258,6 +258,7 @@ document.addEventListener("DOMContentLoaded", () => {
     let reservationTimer = null;
     let reservationWrite = null;
     let playbackStartRequest = null;
+    let autoPlay = null;
 
     function renderReservationView() {
         const playing = video.style.display === "block";
@@ -313,14 +314,19 @@ document.addEventListener("DOMContentLoaded", () => {
         showReservationView({ mode: "error", message: "예약처리에 실패했습니다" }, true);
     }
 
+    async function fetchReservations() {
+        const response = await fetch("/reservations", { cache: "no-store" });
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const { reservations } = await response.json();
+        return reservations;
+    }
+
     async function showReservationList() {
         const loading = { mode: "loading", message: "예약정보수신중..." };
         showReservationView(loading);
         try {
             await playbackStartRequest;
-            const response = await fetch("/reservations", { cache: "no-store" });
-            if (!response.ok) throw new Error(`HTTP ${response.status}`);
-            const { reservations } = await response.json();
+            const reservations = await fetchReservations();
             if (reservationView === loading) showReservationView({ mode: "list", songs: reservations });
         } catch (error) {
             if (reservationView === loading) showReservationError(error);
@@ -431,39 +437,38 @@ document.addEventListener("DOMContentLoaded", () => {
         return true;
     }
 
-    function sendPlaybackEvent(eventType) {
+    function sendPlaybackEvent(eventType, reservationId) {
         return fetch(`/control/${eventType}`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
                 songNumber: sessionState.inputNumber,
-                pitch: sessionState.pitch
+                pitch: sessionState.pitch,
+                reservationId
             })
         }).catch(err => console.error(`Failed to send ${eventType}:`, err));
     }
 
-    function createHistoryRecord() {
+    function createHistoryRecord(songNumber = sessionState.inputNumber, pitch = sessionState.pitch) {
         const createdAt = Math.floor(Date.now() / 1000);
         return fetch("/history/create", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
-                songNumber: sessionState.inputNumber,
-                pitch: sessionState.pitch,
+                songNumber,
+                pitch,
                 created_at: createdAt
             })
         })
         .then(res => res.json())
-        .then(data => {
-            sessionState.historyDocId = data.docId;
-        })
+        .then(data => data.docId)
         .catch(err => {
             console.error("履歴の新規作成エラー:", err);
         });
     }
     
-    function updateHistory(status) {
-        if (!sessionState.historyDocId) {
+    function updateHistory(status, docId = sessionState.historyDocId) {
+        if (!docId) {
             console.warn("historyDocId が未設定のため、履歴更新をスキップ");
             return;
         }
@@ -478,7 +483,7 @@ document.addEventListener("DOMContentLoaded", () => {
             payload.pitch = sessionState.pitch;  // pitchを追加
         }
 
-        fetch(`/history/update/${sessionState.historyDocId}`, {
+        fetch(`/history/update/${docId}`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify(payload)
@@ -509,6 +514,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
     /* 選曲画面 */
     function resetToSelection() {
+        stopPreview();
         inputBox.style.color = "white";
         initVariables();
         inputBox.innerHTML = initialHTML;
@@ -540,6 +546,79 @@ document.addEventListener("DOMContentLoaded", () => {
         }
     };
 
+    async function prepareReservedSong(songNumber, pending) {
+        const song = await fetchSongInfo(songNumber);
+        if (autoPlay !== pending) return;
+        if (!song?.songName) throw new Error(`Song not found: ${songNumber}`);
+
+        sessionState.inputNumber = songNumber;
+        setSongInfo(song);
+        showPitchSelection(true);
+        playPreview(songNumber);
+        return fetchVideoFile(songNumber, 0);
+    }
+
+    async function playNextReservation(startRequest) {
+        const pending = { deadline: Date.now() + 10000 };
+        autoPlay = pending;
+        const waitingMessage = "다음곡 자동재생 대기중 · Esc로 취소";
+        inputBox.textContent = "예약정보수신중... · Esc로 취소";
+
+        try {
+            await Promise.allSettled([startRequest, reservationWrite]);
+            if (autoPlay !== pending) return;
+
+            const [first] = await fetchReservations();
+            if (autoPlay !== pending) return;
+            if (!first?.songNumber) return;
+
+            let songNumber = String(first.songNumber);
+            inputBox.textContent = `${waitingMessage} (${songNumber})`;
+            const [preparation] = await Promise.allSettled([
+                prepareReservedSong(songNumber, pending),
+                new Promise(resolve => setTimeout(resolve, Math.max(0, pending.deadline - Date.now())))
+            ]);
+            if (autoPlay !== pending) return;
+
+            // Read the queue again in case the first reservation changed while waiting.
+            await Promise.allSettled([reservationWrite]);
+            if (autoPlay !== pending) return;
+            const [current] = await fetchReservations();
+            if (autoPlay !== pending) return;
+            if (!current?.songNumber) return;
+
+            let filename;
+            if (String(current.songNumber) !== songNumber) {
+                stopPreview();
+                songNumber = String(current.songNumber);
+                inputBox.textContent = `${waitingMessage} (${songNumber})`;
+                filename = await prepareReservedSong(songNumber, pending);
+                if (autoPlay !== pending) return;
+            } else if (preparation.status === "fulfilled") {
+                filename = preparation.value;
+            } else {
+                throw preparation.reason;
+            }
+
+            const docId = await createHistoryRecord(songNumber, 0);
+            if (autoPlay !== pending) {
+                if (docId) updateHistory("songCancelled", docId);
+                return;
+            }
+
+            sessionState.historyDocId = docId;
+            autoPlay = null;
+            playVideo(filename, current.id);
+        } catch (error) {
+            console.error("予約曲の自動再生エラー:", error);
+        } finally {
+            if (autoPlay === pending) {
+                autoPlay = null;
+                resetToSelection();
+            }
+        }
+    }
+
     function playSoundEffect(filename) {
         try {
             const sound = new Audio(`static/sounds/${filename}`);
@@ -556,7 +635,8 @@ document.addEventListener("DOMContentLoaded", () => {
         return `${minutes}:${formattedSeconds}`;
     }
 
-    function generateRemarksFromSong(songInfo) {
+    function setSongInfo(songInfo) {
+        sessionState.songInfo = songInfo;
         let remarks_array = [];
         let lyricist = songInfo.lyricist || "";
         let composer = songInfo.composer || "";
@@ -585,6 +665,10 @@ document.addEventListener("DOMContentLoaded", () => {
             : `<span class='remarks'>${remarks_array.join(" ")}</span>`;
     }
 
+    function fetchSongInfo(songNumber) {
+        return fetch(`/song_info/${songNumber}`).then(response => response.json());
+    }
+
     /* 曲存在確認、再生準備画面 */
     function checkSong() {
         if (sessionState.inputNumber.startsWith("98")) {
@@ -595,13 +679,16 @@ document.addEventListener("DOMContentLoaded", () => {
             }
         }
 
-        fetch(`/song_info/${sessionState.inputNumber}`)
-            .then(response => response.json())
+        fetchSongInfo(sessionState.inputNumber)
             .then(data => {
                 if (data && data.songName) {
-                    sessionState.songInfo = data;
-                    generateRemarksFromSong(sessionState.songInfo);
-                    createHistoryRecord().then(() => {
+                    setSongInfo(data);
+                    createHistoryRecord().then(docId => {
+                        if (sessionState.songInfo !== data) {
+                            if (docId) updateHistory("songCancelled", docId);
+                            return;
+                        }
+                        sessionState.historyDocId = docId;
                         showPitchSelection();
                         playPreview(sessionState.inputNumber);
                     });
@@ -688,9 +775,12 @@ document.addEventListener("DOMContentLoaded", () => {
     }
 
     /* 再生準備画面 */
-    function showPitchSelection() {
+    function showPitchSelection(waitingForAutoPlay = false) {
         setBackground("static/background/input_blank.png");
-        inputBox.innerHTML = generateSongSelectedHTML();
+        const guidance = waitingForAutoPlay
+            ? "<p class='remarks'>다음곡 자동재생 대기중 · Esc로 취소</p>"
+            : "";
+        inputBox.innerHTML = generateSongSelectedHTML() + guidance;
         showBanner(false);
     }
 
@@ -729,24 +819,26 @@ document.addEventListener("DOMContentLoaded", () => {
             sessionState.currentPreviewAudio = new Audio("static/sounds/wait2.mp3");
             sessionState.currentPreviewAudio.play().catch(error => console.error("変換中音声再生エラー:", error));;
         };
-        fetch("/convert", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ song_number: sessionState.inputNumber, pitch: sessionState.pitch })
-        })
-            .then(response => response.json())
-            .then(data => {
-                if (data.processed_file) {
-                    playVideo(data.processed_file);
-                } else {
-                    console.error("変換エラー:", data);
-                }
-            })
+        fetchVideoFile(sessionState.inputNumber, sessionState.pitch)
+            .then(filename => playVideo(filename))
             .catch(error => console.error("変換リクエストエラー:", error));
     }
 
+    async function fetchVideoFile(songNumber, pitch) {
+        const response = await fetch("/convert", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ song_number: songNumber, pitch })
+        });
+        const data = await response.json();
+        if (!response.ok || !data.processed_file) {
+            throw new Error(data.error || `HTTP ${response.status}`);
+        }
+        return data.processed_file;
+    }
+
     /* 再生開始 */
-    function playVideo(filename) {
+    function playVideo(filename, reservationId) {
         if (sessionState.currentPreviewAudio) {
             stopPreview();
         };
@@ -779,9 +871,10 @@ document.addEventListener("DOMContentLoaded", () => {
         });
 
         video.play().then(() => {
-            playbackStartRequest = sendPlaybackEvent("playStarted");
+            if (sessionState.songInfo !== playingSong || video.style.display !== "block") return;
+            playbackStartRequest = sendPlaybackEvent("playStarted", reservationId);
             updateHistory("playStarted");
-            video.onended = async () => {
+            video.onended = () => {
                 const startRequest = playbackStartRequest;
                 playbackStartRequest = null;
                 video.style.display = "none";
@@ -793,22 +886,18 @@ document.addEventListener("DOMContentLoaded", () => {
                 }
                 inputBox.style.color = "white";
                 setBackground("static/background/input_blank.png");
-                inputBox.innerHTML = "예약정보수신중...";
                 updateHistory("playFinished");
                 initVariables();
-    
-                await Promise.allSettled([startRequest, reservationWrite]);
-                const next = await fetchNextReservedSong();
-                const firstReservedSong = getFirstReservedSong(next.reserved_songs);
-                if (firstReservedSong && firstReservedSong.songNumber) {
-                    sessionState.inputNumber = firstReservedSong.songNumber;
-                    checkSong();
-                } else {
-                    resetToSelection();
-                }
+                playNextReservation(startRequest);
             };
         }).catch(err => {
             console.error("動画再生エラー:", err);
+            if (reservationId && sessionState.songInfo === playingSong) {
+                updateHistory("songCancelled");
+                video.style.display = "none";
+                renderReservationView();
+                resetToSelection();
+            }
         });
     }
 
@@ -835,19 +924,23 @@ document.addEventListener("DOMContentLoaded", () => {
 
     /* キーバインド */
     document.addEventListener("keydown", (event) => {
+        if (autoPlay && event.key === "Escape") {
+            event.preventDefault();
+            autoPlay = null;
+            showReservationView(null);
+            resetToSelection();
+            return;
+        }
         if (handleReservationKey(event)) return;
+        if (autoPlay && event.key !== "Backspace") return;
 
         if (event.key === "Backspace") {
+            autoPlay = null;
             playbackStartRequest = null;
             if (sessionState.countdown !== null) {
                 clearInterval(sessionState.countdown);
                 sessionState.countdown = null;
             }
-            if (sessionState.currentPreviewAudio !== null) {
-                sessionState.currentPreviewAudio.pause();
-                sessionState.currentPreviewAudio = null;
-            }
-
             if (!video.paused && video.currentTime > 0) {
                 video.pause();
                 updateHistory("playAborted");
@@ -855,7 +948,6 @@ document.addEventListener("DOMContentLoaded", () => {
                 updateHistory("songCancelled");
             }
             
-            stopPreview();
             video.currentTime = 0;
             video.style.display = "none";
             resetToSelection();

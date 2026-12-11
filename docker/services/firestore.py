@@ -146,7 +146,7 @@ def add_reservation(song_number):
     return reservation.id
 
 
-def delete_reservation(reservation_id):
+def delete_reservation(reservation_id, song_number=None):
     reservation = db.collection("reservations").document(reservation_id)
 
     @firestore.transactional
@@ -154,7 +154,10 @@ def delete_reservation(reservation_id):
         snapshot = reservation.get(transaction=transaction)
         if not snapshot.exists:
             return False
-        if _normalized_status(snapshot.to_dict().get("status")) in INACTIVE_RESERVATION_STATUSES:
+        data = snapshot.to_dict()
+        if song_number is not None and str(data.get("songNumber")) != str(song_number):
+            return False
+        if _normalized_status(data.get("status")) in INACTIVE_RESERVATION_STATUSES:
             return False
         transaction.delete(reservation)
         return True
